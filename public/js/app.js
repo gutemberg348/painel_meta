@@ -4,6 +4,7 @@ const main = $('#main');
 const modal = $('#modal');
 const csrf = $('meta[name="csrf-token"]').content;
 const account = document.body.dataset;
+const canRemoveChats = ['manager', 'agent'].includes(account.role);
 const allowedPages = new Set([...document.querySelectorAll('[data-page]')].map(link => link.dataset.page));
 const staffRoles = { agent: 'Atendente', sender: 'Enviador', manager: 'Gerente' };
 const state = {
@@ -152,6 +153,7 @@ async function renderPage(silent = false) {
     icons();
     if (state.page === 'conversations' && $('#conversation-more')) {
       const list = $('#conversation-items');
+      if (canRemoveChats) enableConversationHold(list);
       list.addEventListener('scroll', () => checkInboxScroll(list), { passive: true });
       showInboxLoadState();
       requestAnimationFrame(() => checkInboxScroll(list));
@@ -361,6 +363,7 @@ const pages = {
     const data = await inboxPage();
     if (current !== navigation) return;
     inboxStream = { navigation: current, depth: 1, more: data.hasMorePages, checkedAt: Date.now(), loading: false, error: false };
+    inboxStream.selection = null;
     state.conversationChannel = data.channelId;
     watchInbox(data.channelId);
     state.conversations = data.items || [];
@@ -382,7 +385,12 @@ const pages = {
         <section class="conversation-list" aria-label="Lista de conversas">
           <div class="conversation-list-head">
             <div class="inbox-list-title"><div><h2>Conversas</h2><small>${data.channelId ? channelLabel(channels.find(c => c.id === data.channelId)) : 'Selecione o canal de atendimento'}</small></div>
+              ${data.channelId && canRemoveChats ? `<button class="icon-button inbox-filter-button" type="button" data-action="start-chat-selection" aria-label="Selecionar conversas" title="Selecionar conversas">${icon('list-checks')}</button>` : ''}
               <button class="icon-button inbox-filter-button" type="button" data-action="toggle-inbox-filters" aria-controls="inbox-filters" aria-label="Filtros de canal e período" aria-expanded="${!data.channelId || state.inboxFiltersOpen}">${icon('sliders-horizontal')}Filtros</button></div>
+            ${data.channelId && canRemoveChats ? `<div class="chat-selection-bar" hidden>
+              <button type="button" class="icon-button inbox-filter-button" data-action="cancel-chat-selection" aria-label="Cancelar seleção" title="Cancelar seleção">${icon('x')}</button>
+              <strong role="status" id="chat-selection-count"></strong>
+              <button type="button" class="button danger" data-action="delete-chat-selection">Apagar</button></div>` : ''}
             <div id="inbox-filters" class="inbox-filter-fields" ${!data.channelId || state.inboxFiltersOpen ? '' : 'hidden'}>
               <div class="filter-field"><span>Canal WhatsApp</span>${channelField}</div>
               ${data.channelId ? `<label>Última interação<select id="conversation-days">${[
@@ -475,6 +483,7 @@ function contactsTable() {
 }
 
 function showModal(title, subtitle, body, footer = '', wide = false, formId = '') {
+  campaignWatch = null;
   modal.classList.remove('composer-modal');
   modal.classList.toggle('wide', wide);
   $('#modal-content').innerHTML =
@@ -505,7 +514,7 @@ function bindForm(id, handler) {
     }
   });
 }
-function confirmDialog({ title, text, label = 'Confirmar', danger = false, action }) {
+function confirmDialog({ title, text, label = 'Confirmar', danger = false, action, refresh = () => renderPage(true) }) {
   showModal(
     title,
     'Confira antes de continuar.',
@@ -517,7 +526,7 @@ function confirmDialog({ title, text, label = 'Confirmar', danger = false, actio
   bindForm('confirmation-form', async () => {
     await action();
     modal.close();
-    await renderPage(true);
+    await refresh();
   });
 }
 function listModal(list) {
@@ -696,10 +705,8 @@ async function campaignModal() {
   return openEasyCampaign();
 }
 
-async function campaignDetails(id) {
-  const [campaign, lists] = await Promise.all([api(`/campaigns/${id}`), api('/lists')]);
-  const authorized = lists.find((list) => list.id === campaign.list_id)?.opted_in_count || 0;
-  state.currentCampaign = campaign;
+function campaignActions(campaign) {
+  const id = campaign.id;
   const pending = campaign.deliveries.filter((d) => d.status === 'pending').length;
   let actions = '';
   if (['draft', 'paused'].includes(campaign.status))
@@ -716,6 +723,22 @@ async function campaignDetails(id) {
     actions += button('Cancelar campanha', 'cancel-campaign', 'circle-x', '', `data-id="${id}"`);
   if (campaign.deliveries.length)
     actions += button('Atualizar entregas', 'sync-campaign', 'refresh-cw', '', `data-id="${id}"`);
+  return actions;
+}
+const deliveryRow = d => `<tr><td>${escape(d.name)}</td><td>${escape(phone(d.phone))}</td><td>${badge(d.status)}</td><td class="text-break">${escape(d.error || '—')}</td></tr>`;
+function deliveryTable(deliveries) {
+  return deliveries.length
+    ? `<div class="table-wrap"><table><thead><tr><th>Contato</th><th>Telefone</th><th>Status</th><th>Detalhes</th></tr></thead><tbody>${deliveries.map(deliveryRow).join('')}</tbody></table></div>`
+    : `<div class="alert">${icon('info')}Os destinatários serão definidos no início do disparo, considerando a lista e as autorizações atuais.</div>`;
+}
+let campaignWatch;
+let campaignOpenRequest = 0;
+async function campaignDetails(id) {
+  const request = ++campaignOpenRequest;
+  const page = navigation;
+  const [campaign, lists] = await Promise.all([api(`/campaigns/${id}`), api('/lists')]);
+  if (request !== campaignOpenRequest || page !== navigation) return;
+  const authorized = lists.find((list) => list.id === campaign.list_id)?.opted_in_count || 0;
   const content = `<div class="detail-bar"><div><span>Status</span><strong>${badge(campaign.status)}</strong></div><div><span>Destinatários</span><strong>${number(campaign.status === 'draft' ? authorized : campaign.deliveries.length)}</strong></div><div><span>Lista</span><strong>${escape(campaign.list_name)}</strong></div><div><span>Template</span><strong>${escape(campaign.template_name)}</strong></div></div><div class="template-preview"><div class="message-preview">${escape(templateText(campaign.template_text, JSON.parse(campaign.parameters)))}</div></div><div class="review-variables">${Object.entries(
     JSON.parse(campaign.parameters),
   )
@@ -725,17 +748,104 @@ async function campaignDetails(id) {
     )
     .join(
       '',
-    )}</div><p class="field-hint">“Processada” indica que a fila local terminou. Entrega e leitura dependem das confirmações da FLW. Um envio em andamento pode terminar após pausar ou cancelar.</p>${campaign.deliveries.length ? `<div class="table-wrap"><table><thead><tr><th>Contato</th><th>Telefone</th><th>Status</th><th>Detalhes</th></tr></thead><tbody>${campaign.deliveries.map((d) => `<tr><td>${escape(d.name)}</td><td>${escape(phone(d.phone))}</td><td>${badge(d.status)}</td><td class="text-break">${escape(d.error || '—')}</td></tr>`).join('')}</tbody></table></div>` : `<div class="alert">${icon('info')}Os destinatários serão definidos no início do disparo, considerando a lista e as autorizações atuais.</div>`}`;
+    )}</div><p class="field-hint">As entregas são atualizadas automaticamente enquanto esta janela estiver aberta. “Processada” indica que a fila local terminou. Um envio em andamento pode terminar após pausar ou cancelar.</p>
+    <p class="field-hint" role="status" id="delivery-sync-note" hidden></p><div id="campaign-deliveries">${deliveryTable(campaign.deliveries)}</div>`;
   showModal(
     escape(campaign.name),
     campaign.status === 'draft'
       ? 'Confira a mensagem, as variáveis e os destinatários antes de confirmar.'
       : 'Acompanhe o resultado de cada destinatário.',
     content,
-    actions,
+    campaignActions(campaign),
     true,
   );
+  campaignWatch = { campaign, authorized, nextSync: 0, nextRead: 0 };
+  void syncCampaignDeliveries(campaignWatch);
 }
+
+function watching(watch) {
+  return watch && watch === campaignWatch && modal.open && !document.hidden;
+}
+function deliveryNotice(watch) {
+  const note = $('#delivery-sync-note');
+  note.textContent = watch.readError || watch.syncError || '';
+  note.hidden = !note.textContent;
+}
+async function readCampaignDeliveries(watch) {
+  if (!watching(watch) || watch.reading || Date.now() < watch.nextRead) return;
+  watch.reading = true;
+  try {
+    const previous = watch.campaign;
+    const campaign = await api(`/campaigns/${previous.id}?since=${encodeURIComponent(previous.revision)}`);
+    if (!watching(watch)) return;
+    watch.readError = '';
+    if (campaign.unchanged) return;
+    const table = $('#campaign-deliveries');
+    const rows = $('tbody', table)?.rows;
+    if (previous.deliveries.length !== campaign.deliveries.length ||
+        campaign.deliveries.some((d, i) => d.id !== previous.deliveries[i].id)) {
+      table.innerHTML = deliveryTable(campaign.deliveries);
+    } else {
+      campaign.deliveries.forEach((d, i) => {
+        if (d.status !== previous.deliveries[i].status) rows[i].cells[2].innerHTML = badge(d.status);
+        if (d.error !== previous.deliveries[i].error) rows[i].cells[3].textContent = d.error || '—';
+      });
+    }
+    if (campaign.status !== previous.status || campaign.deliveries.length !== previous.deliveries.length) {
+      const fields = $('.detail-bar', modal).querySelectorAll('strong');
+      fields[0].innerHTML = badge(campaign.status);
+      fields[1].textContent = number(campaign.status === 'draft' ? watch.authorized : campaign.deliveries.length);
+      $('.modal-header p', modal).textContent = 'Acompanhe o resultado de cada destinatário.';
+    }
+    const actions = campaignActions(campaign);
+    if (actions !== campaignActions(previous)) {
+      const footer = $('.modal-footer', modal);
+      if (footer) footer.innerHTML = actions;
+      else if (actions) $('#modal-content').insertAdjacentHTML('beforeend', `<div class="modal-footer">${actions}</div>`);
+      icons();
+    }
+    watch.campaign = campaign;
+  } catch {
+    watch.readError = 'Não foi possível atualizar a lista. Nova tentativa automática em instantes.';
+    watch.nextRead = Date.now() + 15000;
+  } finally {
+    watch.reading = false;
+    if (watching(watch)) deliveryNotice(watch);
+  }
+}
+function awaitingConfirmation(campaign) {
+  return campaign.deliveries.some(d => d.provider_id && !['read', 'failed', 'deleted'].includes(d.status));
+}
+async function syncCampaignDeliveries(watch, manual = false) {
+  if (!watching(watch) || watch.syncing) return;
+  if (!manual && (Date.now() < watch.nextSync || !awaitingConfirmation(watch.campaign))) return;
+  watch.syncing = true;
+  try {
+    await api(`/campaigns/${watch.campaign.id}/sync${manual ? '' : '?auto=1'}`, { method: 'POST' });
+    watch.syncError = '';
+    watch.nextSync = Date.now() + 20000;
+  } catch (error) {
+    watch.syncError = `${error.message} Nova tentativa automática em instantes.`;
+    watch.nextSync = Date.now() + 60000;
+  } finally {
+    watch.syncing = false;
+    if (watching(watch)) {
+      deliveryNotice(watch);
+      await readCampaignDeliveries(watch);
+    }
+  }
+}
+function refreshOpenCampaign() {
+  const watch = campaignWatch;
+  if (!watching(watch)) return;
+  if (['completed', 'cancelled'].includes(watch.campaign.status) && !awaitingConfirmation(watch.campaign) &&
+      !watch.campaign.deliveries.some(d => d.status === 'sending')) return;
+  void readCampaignDeliveries(watch);
+  void syncCampaignDeliveries(watch);
+}
+setInterval(refreshOpenCampaign, 8000);
+document.addEventListener('visibilitychange', refreshOpenCampaign);
+modal.addEventListener('close', () => { if (!modal.open) campaignWatch = null; });
 
 const replyDrafts = new Map();
 const pendingReplies = new Set();
@@ -744,6 +854,64 @@ const draftKey = (id) => {
   return state.conversationChannel + '/' + (row?.peerKey || id);
 };
 let inboxStream;
+function updateChatSelection() {
+  const bar = $('.chat-selection-bar');
+  if (!bar) return;
+  const selection = inboxStream.selection;
+  $('#conversation-rows').classList.toggle('selecting-chats', Boolean(selection));
+  bar.hidden = !selection;
+  $('.inbox-list-title').hidden = Boolean(selection);
+  const count = selection?.size || 0;
+  $('#chat-selection-count').textContent = count === 1 ? '1 selecionada' : `${number(count)} selecionadas`;
+  $('[data-action="delete-chat-selection"]', bar).disabled = !count;
+  for (const row of document.querySelectorAll('#conversation-rows .conversation-item')) {
+    const checked = selection?.has(row.dataset.peer) || false;
+    row.classList.toggle('batch-checked', checked);
+    row.setAttribute('aria-pressed', String(selection ? checked : state.selectedConversation?.id === row.dataset.id));
+  }
+}
+function toggleChatSelection(peer) {
+  const selection = inboxStream.selection ??= new Set();
+  if (selection.has(peer)) selection.delete(peer);
+  else selection.add(peer);
+  updateChatSelection();
+}
+function enableConversationHold(list) {
+  let press;
+  let suppressClick = false;
+  function cancelHold() {
+    clearTimeout(press?.timer);
+    press = null;
+  }
+  list.addEventListener('pointerdown', event => {
+    cancelHold();
+    suppressClick = false;
+    const row = event.target.closest('.conversation-item');
+    if (!row || !event.isPrimary || event.button !== 0) return;
+    const peer = row.dataset.peer;
+    press = { id: event.pointerId, x: event.clientX, y: event.clientY, timer: setTimeout(() => {
+      if (!list.isConnected || document.hidden || modal.open || !press) return;
+      const underFinger = document.elementFromPoint(press.x, press.y)?.closest('.conversation-item');
+      if (underFinger?.dataset.peer !== peer) return;
+      suppressClick = true;
+      toggleChatSelection(peer);
+    }, 500) };
+  });
+  list.addEventListener('pointermove', event => {
+    if (press?.id === event.pointerId && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 9) cancelHold();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave', 'scroll']) list.addEventListener(type, cancelHold, { passive: true });
+  list.addEventListener('contextmenu', event => {
+    if (event.target.closest('.conversation-item') && (press || suppressClick)) event.preventDefault();
+  });
+  list.addEventListener('click', event => {
+    if (suppressClick && event.detail !== 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      suppressClick = false;
+    }
+  }, true);
+}
 function inboxPage(depth = 1) {
   const query = new URLSearchParams({ page: depth, days: state.conversationDays, continuous: '1' });
   if (state.conversationChannel) query.set('channelId', state.conversationChannel);
@@ -852,10 +1020,11 @@ function conversationItems(rows = visibleConversations()) {
     .map(
       (c) => {
         const selected = state.selectedConversation?.id === c.id;
+        const checked = inboxStream.selection?.has(c.peerKey) || false;
         const updated = c.lastInteractionDate || c.createdAt;
         const today = updated && new Date(updated).toDateString() === new Date().toDateString();
         const draft = replyDrafts.get(state.conversationChannel + '/' + (c.peerKey || c.id));
-        return `<button type="button" class="conversation-item ${selected ? 'active' : ''}" aria-pressed="${selected}" data-action="open-conversation" data-id="${escape(c.id)}" data-peer="${escape(c.peerKey)}"><span class="avatar ${c.unreadCount ? 'mint' : ''}">${escape(initials(c.contactDetails?.name || c.title))}</span><span class="conversation-item-content"><strong>${escape(c.contactDetails?.name || c.title || c.number || 'Contato')}</strong><span class="conversation-snippet">${draft ? '<b>Rascunho</b> ' + escape(draft) : escape(c.lastMessageText || 'Ver conversa')}</span></span><span class="conversation-meta"><small>${today ? time(updated) : date(updated)}</small>${c.unreadCount ? `<span class="badge blue" aria-label="${number(c.unreadCount)} não lidas">${number(c.unreadCount)}</span>` : ''}</span></button>`;
+        return `<button type="button" class="conversation-item ${selected ? 'active' : ''} ${checked ? 'batch-checked' : ''}" aria-pressed="${inboxStream.selection ? checked : selected}" data-action="open-conversation" data-id="${escape(c.id)}" data-peer="${escape(c.peerKey)}"><span class="avatar ${c.unreadCount ? 'mint' : ''}">${escape(initials(c.contactDetails?.name || c.title))}</span><span class="conversation-item-content"><strong>${escape(c.contactDetails?.name || c.title || c.number || 'Contato')}</strong><span class="conversation-snippet">${draft ? '<b>Rascunho</b> ' + escape(draft) : escape(c.lastMessageText || 'Ver conversa')}</span></span><span class="conversation-meta"><small>${today ? time(updated) : date(updated)}</small>${c.unreadCount ? `<span class="badge blue" aria-label="${number(c.unreadCount)} não lidas">${number(c.unreadCount)}</span>` : ''}</span></button>`;
       },
     )
     .join('');
@@ -958,7 +1127,7 @@ async function openConversation(id, reset = true) {
     .querySelectorAll('.conversation-item')
     .forEach((row) => {
       row.classList.toggle('active', row.dataset.id === id);
-      row.setAttribute('aria-pressed', String(row.dataset.id === id));
+      row.setAttribute('aria-pressed', String(inboxStream.selection ? inboxStream.selection.has(row.dataset.peer) : row.dataset.id === id));
     });
   const name = conversation.contactDetails?.name || conversation.title || 'Contato';
   const threadHeader = (status = '') => `<header class="thread-head">
@@ -967,7 +1136,7 @@ async function openConversation(id, reset = true) {
     <div class="thread-contact"><strong>${escape(name)}</strong>${conversation.contactDetails?.phonenumber ? `<small>${escape(phone(conversation.contactDetails.phonenumber))}</small>` : ''}</div>
     ${status ? `<span class="badge ${status === 'ACTIVE' ? 'green' : 'orange'}">${status === 'ACTIVE' ? 'Janela aberta' : status === 'NOT_STARTED' ? 'Aguardando resposta' : status === 'EXPIRED' ? 'Janela encerrada' : 'Janela a confirmar'}</span>
       <button type="button" class="icon-button" data-action="reload-conversation" aria-label="Atualizar mensagens" title="Atualizar mensagens">${icon('refresh-cw')}</button>` : ''}
-    ${['manager', 'agent'].includes(account.role) ? `<button type="button" class="icon-button thread-delete" data-action="delete-conversation" aria-label="Apagar conversa" title="Apagar conversa">${icon('trash-2')}</button>` : ''}
+    ${canRemoveChats ? `<button type="button" class="icon-button thread-delete" data-action="delete-conversation" aria-label="Apagar conversa" title="Apagar conversa">${icon('trash-2')}</button>` : ''}
   </header>`;
   thread.innerHTML = threadHeader() + loading();
   icons();
@@ -1266,11 +1435,7 @@ const actions = {
       danger: true,
       action: () => api(`/campaigns/${element.dataset.id}/cancel`, { method: 'POST' }),
     }),
-  'sync-campaign': async (element) => {
-    const result = await api(`/campaigns/${element.dataset.id}/sync`, { method: 'POST' });
-    toast(`${result.synced} status consultados. Use novamente para atualizar os demais, se necessário.`);
-    await campaignDetails(element.dataset.id);
-  },
+  'sync-campaign': () => syncCampaignDeliveries(campaignWatch, true),
   'test-connection': async () => {
     const data = await api('/connection/test', { method: 'POST' });
     updateConnection(true, true);
@@ -1279,7 +1444,46 @@ const actions = {
     icons();
     toast('Conexão validada com sucesso.');
   },
-  'open-conversation': (element) => openConversation(element.dataset.id),
+  'open-conversation': (element) => {
+    if (element.dataset.peer && inboxStream.selection) return toggleChatSelection(element.dataset.peer);
+    return openConversation(element.dataset.id);
+  },
+  'start-chat-selection': () => {
+    inboxStream.selection = new Set();
+    updateChatSelection();
+    $('.conversation-item')?.focus({ preventScroll: true });
+  },
+  'cancel-chat-selection': () => {
+    inboxStream.selection = null;
+    updateChatSelection();
+    $('[data-action="start-chat-selection"]')?.focus({ preventScroll: true });
+  },
+  'delete-chat-selection': () => {
+    const selected = new Set(inboxStream.selection);
+    if (!selected.size) return;
+    const channel = state.conversationChannel;
+    const current = navigation;
+    const quantity = selected.size === 1 ? '1 conversa' : `${number(selected.size)} conversas`;
+    confirmDialog({
+      title: `Apagar ${quantity}?`,
+      text: 'A exclusão remove o histórico selecionado da caixa de entrada de toda a equipe deste número.',
+      danger: true,
+      label: `Apagar ${quantity}`,
+      action: async () => {
+        await api(`/conversations?channelId=${encodeURIComponent(channel)}`, { method: 'DELETE', body: { peers: [...selected] } });
+        for (const peer of selected) replyDrafts.delete(channel + '/' + peer);
+        if (current !== navigation) return;
+        // Descartar respostas iniciadas antes da exclusão e manter o trecho carregado da lista.
+        inboxStream = { ...inboxStream, selection: null, loading: false, error: false };
+        state.conversations = state.conversations.filter(row => !selected.has(row.peerKey));
+        if (selected.has(state.selectedConversation?.peerKey)) clearRemovedConversation(state.selectedConversation);
+        else updateInboxRows();
+        updateChatSelection();
+        toast(selected.size === 1 ? 'Conversa apagada.' : `${number(selected.size)} conversas apagadas.`);
+      },
+      refresh: () => current === navigation && syncInbox(true),
+    });
+  },
   'delete-conversation': () => {
     const conversation = state.selectedConversation;
     if (!conversation) return;
@@ -1394,6 +1598,7 @@ $('#sidebar').addEventListener('click', (event) => {
 });
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && $('#sidebar').classList.contains('open')) closeMenu();
+  else if (event.key === 'Escape' && !modal.open && state.page === 'conversations' && inboxStream?.selection) actions['cancel-chat-selection']();
 });
 $('#skip-content').addEventListener('click', (event) => {
   event.preventDefault();

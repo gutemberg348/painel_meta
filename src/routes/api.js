@@ -377,10 +377,11 @@ export function apiRouter(db, flw, campaigns, config, inboxChannels, chatCache) 
   });
   router.get('/campaigns/:id', (req, res) => {
     const campaign = required(db, 'campaigns', req.params.id);
-    res.json({
-      ...campaign,
-      deliveries: db.prepare('SELECT * FROM deliveries WHERE campaign_id=? ORDER BY rowid').all(campaign.id),
-    });
+    const deliveries = db.prepare(`SELECT id, campaign_id, contact_id, name, phone, status, provider_id,
+      session_id, error, updated_at FROM deliveries WHERE campaign_id=? ORDER BY rowid`).all(campaign.id);
+    const revision = createHmac('sha256', revisionSecret).update(JSON.stringify([campaign, deliveries])).digest('base64url');
+    if (req.query.since === revision) return res.json({ unchanged: true });
+    res.json({ ...campaign, deliveries, revision });
   });
   router.post('/campaigns/:id/start', (req, res) => {
     z.object({ confirmed: z.literal(true) }).parse(req.body);
@@ -410,7 +411,7 @@ export function apiRouter(db, flw, campaigns, config, inboxChannels, chatCache) 
   });
   router.post('/campaigns/:id/sync', async (req, res) => {
     required(db, 'campaigns', req.params.id);
-    res.json({ synced: await campaigns.sync(req.params.id) });
+    res.json({ synced: await campaigns.sync(req.params.id, req.query.auto === '1') });
   });
   router.get('/conversations', async (req, res) => {
     const page = pageNumber(req.query.page);
@@ -443,11 +444,27 @@ export function apiRouter(db, flw, campaigns, config, inboxChannels, chatCache) 
     const timeout = setTimeout(() => res.end(), 55000);
     res.on('close', () => { clearTimeout(timeout); chatCache.listeners.delete(notify); });
   });
-  router.delete('/conversations/:id', async (req, res) => {
+  async function deletionChannel(req, res) {
     if (!['manager', 'agent'].includes(res.locals.account.role)) fail('Seu perfil não pode apagar conversas.', 403);
     const { channelId } = await inboxScope(req.query.channelId, res.locals.account);
+    if (!channelId) fail('Selecione um canal WhatsApp antes de apagar conversas.');
+    return channelId;
+  }
+  router.delete('/conversations', async (req, res) => {
+    const channelId = await deletionChannel(req, res);
+    const { peers } = z.object({ peers: z.array(z.string().min(1)).min(1) }).parse(req.body);
+    const selected = new Set(peers);
+    const inChannel = db.prepare('SELECT 1 FROM inbox_sessions WHERE channel=? AND peer=? LIMIT 1');
+    for (const peer of selected) {
+      if (!inChannel.get(channelId, peer)) fail('Uma das conversas selecionadas está indisponível neste canal.', 404);
+    }
+    threads.remove(channelId, selected);
+    res.json({ removed: selected.size });
+  });
+  router.delete('/conversations/:id', async (req, res) => {
+    const channelId = await deletionChannel(req, res);
     const source = await scopedConversation(id.parse(req.params.id), channelId);
-    threads.remove(channelId, source);
+    threads.remove(channelId, [peerKey(source)]);
     res.sendStatus(204);
   });
   router.get('/conversations/:id/messages', async (req, res) => {

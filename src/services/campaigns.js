@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ChatCache } from './chat-cache.js';
 
 export const now = () => new Date().toISOString();
 const providerStatuses = new Set([
@@ -24,6 +25,8 @@ export function applyProviderStatus(db, deliveryId, response) {
     ranks[existing.status] > ranks[status]
   )
     status = existing.status;
+  if (status === existing.status && (response?.id ?? existing.provider_id) === existing.provider_id &&
+      (response?.sessionId ?? existing.session_id) === existing.session_id && (response?.failedReason || null) === existing.error) return;
   db.prepare(
     'UPDATE deliveries SET status=?, provider_id=COALESCE(?,provider_id), session_id=COALESCE(?,session_id), error=?, updated_at=? WHERE id=?',
   ).run(
@@ -43,6 +46,9 @@ export class CampaignService {
     this.config = config;
     this.busy = false;
     this.stopped = false;
+    this.activeSyncs = new Map();
+    this.autoSyncs = new ChatCache();
+    this.retryAutoSyncAt = 0;
   }
   startWorker() {
     this.timer = setInterval(
@@ -152,14 +158,42 @@ export class CampaignService {
       this.busy = false;
     }
   }
-  async sync(id) {
+  sync(id, automatic = false) {
+    if (automatic && Date.now() < this.retryAutoSyncAt)
+      throw Object.assign(new Error('Aguardando o limite de consultas da FLW. A atualização será retomada automaticamente.'), { status: 429 });
+    const start = () => {
+      if (!this.activeSyncs.has(id)) {
+        const job = this.checkDeliveries(id, automatic).finally(() => this.activeSyncs.delete(id));
+        this.activeSyncs.set(id, job);
+      }
+      return this.activeSyncs.get(id);
+    };
+    return automatic ? this.autoSyncs.read(id, start, 20000) : start();
+  }
+  async checkDeliveries(id, automatic) {
     const rows = this.db
       .prepare(
-        "SELECT * FROM deliveries WHERE campaign_id=? AND provider_id IS NOT NULL AND status NOT IN ('read','failed','deleted') ORDER BY updated_at LIMIT 100",
+        `SELECT id, provider_id FROM deliveries WHERE campaign_id=? AND provider_id IS NOT NULL
+         AND status NOT IN ('read','failed','deleted') AND status_checked_at<=?
+         ORDER BY status_checked_at, rowid LIMIT ?`,
       )
-      .all(id);
-    for (const row of rows)
-      applyProviderStatus(this.db, row.id, await this.flw.messageStatus(row.provider_id));
-    return rows.length;
+      .all(id, Date.now() - (automatic ? 20000 : 0), automatic ? 10 : 100);
+    const markCheck = this.db.prepare('UPDATE deliveries SET status_checked_at=? WHERE id=?');
+    const current = this.db.prepare('SELECT status FROM deliveries WHERE id=?');
+    let synced = 0;
+    for (const row of rows) {
+      if (this.stopped) break;
+      markCheck.run(Date.now(), row.id);
+      try {
+        const result = await this.flw.messageStatus(row.provider_id);
+        if (!['read', 'failed', 'deleted'].includes(current.get(row.id)?.status))
+          applyProviderStatus(this.db, row.id, result);
+        synced++;
+      } catch (error) {
+        if (error.status === 429) this.retryAutoSyncAt = Date.now() + 60000;
+        throw error;
+      }
+    }
+    return synced;
   }
 }

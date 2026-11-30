@@ -80,7 +80,7 @@ Em erro, os scripts terminam com código de saída `1` (`$LASTEXITCODE` no Power
 - Consulta de canais oficiais WhatsApp e templates aprovados da FLW.
 - Criação de campanhas com mensagem e destinatários no mesmo formulário, prévia, variáveis, URL de mídia quando necessária e rascunho. Criação automática da lista ao adicionar números diretamente.
 - Confirmação antes do disparo, fila persistente, pausa, retomada, cancelamento e resultado por destinatário.
-- Atualização manual de entregas e callback opcional com verificação na API.
+- Atualização automática das entregas nos detalhes da campanha e callback opcional com verificação na API.
 - Caixa de entrada com filtro por canal e período, atualização sob demanda e resposta de texto quando a janela está ativa.
 - Tela de configuração e teste de conexão sem envio de mensagens.
 
@@ -106,7 +106,7 @@ As senhas da equipe são armazenadas como hashes scrypt com salt individual. Inc
 4. Em **Quem vai receber?**, escolha **Colar números**, **Enviar arquivo** (CSV/TXT) ou **Usar uma lista**. Não é necessário cadastrar uma lista antes: ao adicionar números diretamente, o painel cria uma lista com o nome da campanha, junto com o rascunho.
 5. Confira os números normalizados, duplicados removidos e linhas inválidas. O seletor **Brasil (+55)** adiciona 55 aos números nacionais com 10 ou 11 dígitos. Para outros países, escolha **Internacional** e informe DDI. Números com `+` não recebem um DDI adicional. Confirme a autorização apenas quando os contatos tiverem consentido.
 6. Clique em **Salvar e revisar envio**. Confira o resumo, clique em **Revisar e disparar** e confirme. Salvar o rascunho não envia mensagens.
-7. Abra os detalhes para pausar ou atualizar entregas. As respostas ficam na **Caixa de entrada**.
+7. Abra os detalhes para acompanhar as entregas automaticamente ou pausar a campanha. As respostas ficam na **Caixa de entrada**.
 
 A criação/aprovação de templates ocorre na FLW/Meta. A caixa de entrada mostra conversas do canal WhatsApp selecionado, inclusive as iniciadas na FLW. Mensagens com mídia são identificadas. Os anexos podem ser visualizados na FLW.
 
@@ -208,7 +208,7 @@ Referências: [autenticação](https://flwchat.readme.io/reference/autentica%C3%
 - Timeout, falha de rede ou HTTP 5xx durante POST ficam como **Verificar na FLW**. Não há reenvio automático, pois o provedor pode já ter aceitado a mensagem.
 - Reiniciar o servidor pausa campanhas ativas e marca requisições em andamento como indeterminadas. Confira na FLW antes de criar um novo envio para esses contatos.
 - Pausar/cancelar não cancela uma requisição que já saiu do servidor.
-- “Atualizar entregas” consulta até 100 registros por vez. As próximas consultas priorizam os menos recentemente atualizados.
+- Com os detalhes da campanha visíveis, o painel verifica mudanças locais a cada 8 segundos e consulta a FLW em lotes de até 10 envios, começando pelos que aguardam consulta há mais tempo. O botão “Atualizar entregas” permite pedir uma consulta manual de até 100 envios. Mensagens entregues continuam em acompanhamento até a confirmação de leitura.
 
 `senderId` é usado para rastreamento; a documentação não foi interpretada como garantia de idempotência do provedor.
 

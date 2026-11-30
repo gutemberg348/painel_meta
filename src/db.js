@@ -78,6 +78,9 @@ export function openDatabase(path) {
     CREATE INDEX IF NOT EXISTS deliveries_campaign ON deliveries(campaign_id);
     CREATE INDEX IF NOT EXISTS deliveries_status ON deliveries(status);
   `);
+  if (!db.pragma('table_info(deliveries)').some(column => column.name === 'status_checked_at')) {
+    db.exec('ALTER TABLE deliveries ADD COLUMN status_checked_at INTEGER NOT NULL DEFAULT 0');
+  }
   db.transaction(() => {
     if (!db.pragma('table_info(push_subscriptions)').some(column => column.name === 'subscribed_at')) {
       db.exec('ALTER TABLE push_subscriptions ADD COLUMN subscribed_at INTEGER NOT NULL DEFAULT 0');

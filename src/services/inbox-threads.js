@@ -23,9 +23,13 @@ export function createInboxThreads(db, flw, cache) {
   const readMarker = db.prepare('SELECT seen_at FROM inbox_reads WHERE account=? AND channel=? AND peer=?');
   const removal = db.prepare('SELECT removed_at FROM inbox_removals WHERE channel=? AND peer=?');
   const removedAt = (channel, peer) => removal.get(channel, peer)?.removed_at || 0;
-  function remove(channel, source) {
-    db.prepare(`INSERT INTO inbox_removals VALUES (?,?,?) ON CONFLICT(channel,peer)
-      DO UPDATE SET removed_at=MAX(removed_at,excluded.removed_at)`).run(channel, peerKey(source), Date.now());
+  const markRemoved = db.prepare(`INSERT INTO inbox_removals VALUES (?,?,?) ON CONFLICT(channel,peer)
+    DO UPDATE SET removed_at=MAX(removed_at,excluded.removed_at)`);
+  const markBatch = db.transaction((channel, peers, cutoff) => {
+    for (const peer of peers) markRemoved.run(channel, peer, cutoff);
+  });
+  function remove(channel, peers) {
+    markBatch(channel, peers, Date.now());
     cache.inboxChanged(channel);
   }
 

@@ -34,6 +34,26 @@ test('rolagem mantém as conversas anteriores e agrupa sessões do mesmo contato
   }
 });
 
+test('seleção múltipla valida o canal de todo o lote antes de apagar e preserva as outras conversas', async () => {
+  const base = f.conversations[0];
+  for (const number of ['5583999991001', '5583999991002']) {
+    f.conversations.push({ ...base, id: randomUUID(), number });
+  }
+  const path = '/api/conversations';
+  const rows = (await agent.get(path).expect(200)).body.items;
+  const peers = rows.slice(0, 2).map(row => row.peerKey);
+  const login = { username: 'atendente', password: 'senha-da-equipe', role: 'agent', channelId: f.channelId };
+  await post('/users', login).expect(201);
+  const staff = request.agent(f.app);
+  const token = await authenticate(staff, login.username, login.password);
+  const remove = (channel, keys) => staff.delete(path + '?channelId=' + channel).set('x-csrf-token', token).send({ peers: keys });
+  await remove(randomUUID(), peers).expect(403);
+  await remove(f.channelId, [...peers, 'session:' + randomUUID()]).expect(404);
+  assert.equal((await agent.get(path).expect(200)).body.items.length, 3);
+  await remove(f.channelId, [...peers, peers[0]]).expect(200, { removed: 2 });
+  assert.deepEqual((await agent.get(path).expect(200)).body.items.map(row => row.peerKey), [rows[2].peerKey]);
+});
+
 test('exclusão pelo atendente limpa o histórico do canal também para o gerente e permite nova entrada', async () => {
   const login = { username: 'bia', password: 'senha-da-equipe', role: 'agent', channelId: f.channelId };
   await post('/users', login).expect(201);
@@ -320,6 +340,30 @@ test('campanha exige confirmação, só inclui autorizados e não repete disparo
   assert.equal(f.db.prepare('SELECT status FROM campaigns').get().status, 'completed');
   await post(`/campaigns/${campaign.id}/sync`).expect(200);
   assert.equal(f.db.prepare('SELECT status FROM deliveries').get().status, 'delivered');
+});
+
+test('acompanhamento automático compartilha consultas e só altera a revisão se a entrega mudar', async () => {
+  const { list } = await addAudience();
+  const campaign = await addCampaign(list.id);
+  const path = '/campaigns/' + campaign.id;
+  await post(path + '/start', { confirmed: true }).expect(200);
+  await f.campaigns.tick();
+  const details = (await agent.get('/api' + path).expect(200)).body;
+  assert.equal(details.deliveries[0].status, 'queued');
+  let checks = 0;
+  f.flw.messageStatus = async id => {
+    checks++;
+    return { id, status: 'QUEUED' };
+  };
+  await Promise.all([post(path + '/sync?auto=1').expect(200), post(path + '/sync?auto=1').expect(200)]);
+  assert.equal(checks, 1);
+  await agent.get('/api' + path + '?since=' + details.revision).expect(200, { unchanged: true });
+  f.flw.messageStatus = async id => ({ id, status: 'READ' });
+  await post(path + '/sync').expect(200);
+  const refreshed = (await agent.get('/api' + path + '?since=' + details.revision).expect(200)).body;
+  assert.equal(refreshed.deliveries[0].status, 'read');
+  assert.notEqual(refreshed.revision, details.revision);
+  assert.equal(f.calls.length, 1);
 });
 
 test('autorização revogada após confirmação impede o envio pendente', async () => {
