@@ -381,6 +381,11 @@ tbody tr:hover { background: #f8fbff; }
 .message-author { font-weight: 600; font-size: .75rem; color: #47617a; margin-top: 9px; }
 .message-author.from-team { align-self: flex-end; color: #235896; }
 .chat-history .message { max-width: min(85%, 62ch); font-size: .96rem; line-height: 1.55; padding: 10px 14px 8px; box-shadow: 0 2px 5px #1231530c; }
+.chat-media { display: grid; gap: 4px; justify-items: start; white-space: normal; }
+.chat-media img { width: 144px; height: 144px; max-width: 100%; object-fit: contain; }
+.chat-media audio { width: min(250px, 52vw); max-width: 100%; }
+.chat-media a { font-size: .75rem; }
+.attachment-preview:not([hidden]) { display: block; width: 100%; margin-top: 12px; }
 .message.outgoing { background: #e0edff; border-color: #bfd6f4; }
 .message-time { color: #516b86; }
 .message-day { align-self: center; font-size: .8125rem; color: #415970; background: #fff; padding: 3px 12px; border: 1px solid var(--border); border-radius: 20px; }

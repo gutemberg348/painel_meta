@@ -10,10 +10,10 @@ export class FlwClient {
   constructor(config) {
     this.config = config;
   }
-  async request(path, { method = 'GET', body, query = {} } = {}) {
+  async request(path, { method = 'GET', body, query = {}, base = this.config.apiBase } = {}) {
     if (!this.config.apiToken)
       throw new ApiError('Configure FLW_API_TOKEN no .env e reinicie o servidor.', 503);
-    const url = new URL(`${this.config.apiBase}${path}`);
+    const url = new URL(`${base}${path}`);
     for (const [key, value] of Object.entries(query))
       if (value !== undefined) url.searchParams.set(key, String(value));
     let response;
@@ -110,6 +110,26 @@ export class FlwClient {
   }
   reply(id, text) {
     return this.sessionMessage(id, { text });
+  }
+  async uploadAudio(bytes, mimeType, extension) {
+    const base = new URL('/core', this.config.apiBase).href;
+    const upload = await this.request('/v2/file', {
+      base, query: { Type: 'AUDIO', Name: 'audio.' + extension, MimeType: mimeType },
+    });
+    const target = URL.canParse(upload.urlUpload) && new URL(upload.urlUpload);
+    if (!upload.tempFileId || !target || target.protocol !== 'https:' || target.username || target.password)
+      throw new ApiError('A FLW não forneceu um destino válido para carregar o áudio.');
+    let response;
+    try {
+      response = await fetch(target, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: bytes,
+        redirect: 'error', signal: AbortSignal.timeout(60000) });
+    } catch {
+      throw new ApiError('Não foi possível carregar o áudio no armazenamento da FLW.');
+    }
+    if (!response.ok) throw new ApiError(`O armazenamento da FLW recusou o áudio (HTTP ${response.status}).`);
+    const file = await this.request('/v2/file', { base, method: 'POST', body: { tempFileId: upload.tempFileId } });
+    if (!file.id) throw new ApiError('A FLW não confirmou o arquivo de áudio.');
+    return file.id;
   }
   sessionMessage(id, body) {
     return this.request(`/v1/session/${encodeURIComponent(id)}/message`, { method: 'POST', body });

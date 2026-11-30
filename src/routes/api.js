@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, raw } from 'express';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { audienceSchema, parseAudience, requireValidAudience, saveAudience } from '../services/audience.js';
@@ -515,10 +515,14 @@ export function apiRouter(db, flw, campaigns, config, inboxChannels, chatCache) 
     await scopedConversation(id.parse(req.params.id), channelId);
     res.json(await conversationTemplates(channelId));
   });
-  router.post('/conversations/:id/reply', async (req, res) => {
+  router.post('/conversations/:id/reply', raw({ type: 'audio/*', limit: '16mb', inflate: false }), async (req, res) => {
     const sessionId = id.parse(req.params.id);
     const version = z.string().max(64).optional();
-    const body = z.union([
+    const audio = Buffer.isBuffer(req.body);
+    const mime = req.get('content-type')?.split(';')[0].trim().toLowerCase();
+    const extension = { 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/aac': 'aac', 'audio/amr': 'amr' }[mime];
+    if (audio && (!extension || !req.body.length)) fail('Selecione um áudio MP3, M4A, OGG, AAC ou AMR válido.');
+    const body = audio ? { replyVersion: version.parse(req.query.replyVersion) } : z.union([
       z.strictObject({ text: z.string().trim().min(1).max(4096), replyVersion: version }),
       z.strictObject({ templateId: id, parameters: z.record(z.string(), z.string().trim().min(1).max(2000)),
         fileUrl: z.url().startsWith('https://').optional(), replyVersion: version }),
@@ -530,7 +534,7 @@ export function apiRouter(db, flw, campaigns, config, inboxChannels, chatCache) 
     const removedAt = threads.removedAt(channelId, peerKey(conversation));
     if (removedAt && sessions[0].activity <= removedAt) fail('Esta conversa foi apagada da caixa de entrada.', 409);
     if (sessions[0].id !== sessionId) fail('Chegou uma continuação desta conversa. Atualize as mensagens antes de responder.', 409);
-    if ('text' in body && conversation.windowStatus !== 'ACTIVE')
+    if ((audio || 'text' in body) && conversation.windowStatus !== 'ACTIVE')
       fail('A janela de atendimento está fechada. Inicie uma nova conversa com um template aprovado.');
     let templateMessage;
     if ('templateId' in body) {
@@ -552,7 +556,10 @@ export function apiRouter(db, flw, campaigns, config, inboxChannels, chatCache) 
     }
     activeReplies.add(key);
     try {
-      res.json(templateMessage ? await flw.sessionMessage(sessionId, templateMessage) : await flw.reply(sessionId, body.text));
+      if (audio) {
+        const fileId = await flw.uploadAudio(req.body, mime, extension);
+        res.json(await flw.sessionMessage(sessionId, { fileId }));
+      } else res.json(templateMessage ? await flw.sessionMessage(sessionId, templateMessage) : await flw.reply(sessionId, body.text));
     } finally {
       activeReplies.delete(key);
       chatCache.invalidate(key);

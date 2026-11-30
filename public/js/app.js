@@ -106,12 +106,14 @@ async function api(path, options = {}) {
   const response = await fetch(`/api${path}`, {
     ...options,
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf, ...options.headers },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body: options.body instanceof Blob ? options.body : options.body === undefined ? undefined : JSON.stringify(options.body),
   });
   if (response.status === 401) {
     window.location.href = '/login';
     throw new Error('Sua sessão expirou.');
   }
+  if (response.status === 413 && options.body instanceof Blob)
+    throw new Error('O arquivo ultrapassa o limite do servidor. Use um áudio menor ou confira client_max_body_size no Nginx.');
   const data = await response.json().catch(() => ({}));
   if (!response.ok)
     throw new Error(
@@ -1156,7 +1158,7 @@ async function openConversation(id, reset = true) {
       ${active ? `<form class="reply-form" id="reply-form">
         <label for="reply-text">Responder a ${escape(name)}</label>
         <textarea id="reply-text" name="text" placeholder="Escreva sua mensagem…" aria-label="Sua resposta" rows="2" required maxlength="4096" ${sending ? 'readonly' : ''}>${escape(draft)}</textarea>
-        <div class="reply-actions"><small class="reply-shortcut">Ctrl ou ⌘ + Enter para enviar</small><button class="button primary" type="submit" aria-label="Enviar resposta" ${sending || !draft.trim() ? 'disabled' : ''}>${icon('send')}<span>${sending ? 'Enviando…' : 'Enviar'}</span></button></div>
+        <div class="reply-actions"><button class="button" id="attach-audio" type="button" title="Anexar áudio" aria-label="Anexar áudio" ${sending ? 'disabled' : ''}>${icon('paperclip')}<span>Áudio</span></button><small class="reply-shortcut">Ctrl ou ⌘ + Enter para enviar</small><button class="button primary" type="submit" aria-label="Enviar resposta" ${sending || !draft.trim() ? 'disabled' : ''}>${icon('send')}<span>${sending ? 'Enviando…' : 'Enviar'}</span></button></div>
       </form>` : `<div class="closed-thread"><div><strong>${data.windowStatus === 'EXPIRED' ? 'O prazo de 24 horas para responder terminou' : data.windowStatus === 'NOT_STARTED' ? 'Aguardando a primeira mensagem do contato' : 'Texto livre indisponível no momento'}</strong><p>Cada mensagem do contato abre 24 horas para responder livremente.</p></div><button type="button" class="button" id="thread-template">Enviar modelo</button></div>`}`;
     icons();
     $('#messages').scrollTop = $('#messages').scrollHeight;
@@ -1219,7 +1221,7 @@ async function openConversation(id, reset = true) {
         const follow = scrollArea.scrollHeight - scrollArea.clientHeight - scrollArea.scrollTop < 64;
         loaded = historyPage === 1 ? fresh.items || [] :
           [...new Map([...loaded, ...(fresh.items || [])].map(m => [m.id, m])).values()];
-        history.innerHTML = messageItems({ items: loaded });
+        updateMessageHistory(history, loaded);
         if (follow) scrollArea.scrollTop = scrollArea.scrollHeight;
         void markVisible();
       } catch (error) {
@@ -1241,7 +1243,7 @@ async function openConversation(id, reset = true) {
         loaded = [...(page.items || []).filter(message => !message.id || !ids.has(message.id)), ...loaded];
         const before = scrollArea.scrollHeight;
         const top = scrollArea.scrollTop;
-        history.innerHTML = messageItems({ items: loaded });
+        updateMessageHistory(history, loaded);
         if (!page.hasMorePages) {
           older.hidden = true;
           scrollArea.focus({ preventScroll: true });
@@ -1258,24 +1260,38 @@ async function openConversation(id, reset = true) {
       $('.thread-back', thread)?.focus({ preventScroll: true });
     }
     const reply = $('#reply-form');
+    $('#attach-audio', thread)?.addEventListener('click', () => {
+      if (pendingReplies.has(key)) return;
+      const path = conversationPath(replySession, 'reply') + '&replyVersion=' + encodeURIComponent(seenReply);
+      openAudioAttachment(name, async (file, mime) => {
+        if (!history.isConnected || request !== conversationRequest) throw new Error('Abra novamente a conversa para enviar o áudio.');
+        if (pendingReplies.has(key)) throw new Error('Aguarde o envio em andamento.');
+        pendingReplies.add(key);
+        try {
+          await api(path, { method: 'POST', headers: { 'Content-Type': mime }, body: file });
+        } finally {
+          pendingReplies.delete(key);
+        }
+      }, () => history.isConnected && syncVisibleThread?.());
+    });
     reply?.addEventListener('input', () => {
       const value = $('textarea', reply).value;
       if (value) replyDrafts.set(key, value);
       else replyDrafts.delete(key);
-      $('button', reply).disabled = !value.trim() || pendingReplies.has(key);
+      $('button[type="submit"]', reply).disabled = !value.trim() || pendingReplies.has(key);
       const snippet = $('.conversation-item.active .conversation-snippet');
       if (snippet) snippet.textContent = value ? 'Rascunho · ' + value : conversation.lastMessageText || 'Ver conversa';
     });
     reply?.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !event.isComposing && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
-        if (!$('button', reply).disabled) reply.requestSubmit();
+        if (!$('button[type="submit"]', reply).disabled) reply.requestSubmit();
       }
     });
     $('#reply-form')?.addEventListener('submit', async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
-      const submit = $('button', form);
+      const submit = $('button[type="submit"]', form);
       const field = $('textarea', form);
       const text = field.value.trim();
       if (!text || pendingReplies.has(key)) return;
@@ -1298,8 +1314,8 @@ async function openConversation(id, reset = true) {
         if (currentForm && draftKey(state.selectedConversation?.id) === key) {
           const currentField = $('textarea', currentForm);
           currentField.readOnly = false;
-          $('button', currentForm).disabled = !currentField.value.trim();
-          $('button span', currentForm).textContent = 'Enviar';
+          $('button[type="submit"]', currentForm).disabled = !currentField.value.trim();
+          $('button[type="submit"] span', currentForm).textContent = 'Enviar';
         }
       }
       if ($('#conversation-rows')) updateInboxRows();
@@ -1316,6 +1332,101 @@ async function openConversation(id, reset = true) {
         'cloud-off',
       );
     icons();
+  }
+}
+function openAudioAttachment(name, send, refresh) {
+  const formats = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', opus: 'audio/ogg', aac: 'audio/aac', amr: 'audio/amr' };
+  showModal('Enviar áudio', `Para ${escape(name)}`, `<label class="form-stack">Arquivo de áudio
+    <input name="audio" type="file" accept=".mp3,.m4a,.ogg,.opus,.aac,.amr" required>
+    <small>MP3, M4A, OGG/Opus, AAC ou AMR · Até 16 MB</small></label>
+    <audio class="attachment-preview" aria-label="Ouvir antes de enviar" controls hidden></audio>`,
+    formFooter('Enviar áudio'), false, 'audio-form');
+  const form = $('#audio-form');
+  const field = form.elements.audio;
+  const preview = $('audio', form);
+  const submit = $('button[type="submit"]', form);
+  const mime = file => formats[file.name.split('.').pop().toLowerCase()];
+  let previewUrl;
+  function releasePreview() {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+  }
+  modal.addEventListener('close', () => {
+    preview.pause();
+    preview.removeAttribute('src');
+    preview.load();
+    releasePreview();
+  }, { once: true });
+  submit.disabled = true;
+  field.addEventListener('change', () => {
+    const file = field.files[0];
+    releasePreview();
+    const valid = file && Object.hasOwn(formats, file.name.split('.').pop().toLowerCase()) && file.size > 0 && file.size <= 16 * 1024 * 1024;
+    submit.disabled = !valid;
+    preview.hidden = !valid;
+    const error = $('#modal-error', form);
+    error.textContent = valid || !file ? '' : 'Escolha um arquivo de áudio em um dos formatos indicados, com até 16 MB.';
+    error.classList.toggle('visible', Boolean(error.textContent));
+    if (valid) preview.src = previewUrl = URL.createObjectURL(file);
+    else preview.removeAttribute('src');
+  });
+  bindForm('audio-form', async () => {
+    const file = field.files[0];
+    field.disabled = true;
+    preview.pause();
+    submit.textContent = 'Enviando…';
+    try {
+      await send(file, mime(file));
+      if (modal.open && form.isConnected) modal.close();
+      toast('Áudio recebido pela FLW para envio.');
+      await refresh();
+    } finally {
+      field.disabled = false;
+      submit.textContent = 'Enviar áudio';
+    }
+  });
+}
+function mediaUrl(value) {
+  if (typeof value !== 'string') return '';
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+function chatMedia(message) {
+  const sticker = message.type === 'STICKER';
+  const label = sticker ? 'Figurinha' : 'Áudio';
+  const details = message.details || {};
+  const files = [details.file, ...(Array.isArray(details.files) ? details.files : []), details.fileAsLink?.file].filter(Boolean);
+  const urls = new Set(files.map(f => mediaUrl(f.publicUrl) || mediaUrl(f.publicUrlDownload) ||
+    (sticker && mediaUrl(f.thumbnail?.publicUrl))).filter(Boolean));
+  if (!urls.size) return `<small>${label} indisponível na FLW.</small>`;
+  return [...urls].map(url => `<div class="chat-media">${sticker
+    ? `<img src="${escape(url)}" alt="Figurinha do WhatsApp" loading="lazy" referrerpolicy="no-referrer">`
+    : `<audio controls preload="none" aria-label="Ouvir áudio da conversa" src="${escape(url)}"></audio>`}
+    <a href="${escape(url)}" target="_blank" rel="noopener noreferrer">Abrir ${sticker ? 'figurinha' : 'áudio'}</a></div>`).join('');
+}
+function updateMessageHistory(history, items) {
+  const template = document.createElement('template');
+  template.innerHTML = messageItems({ items });
+  // Conservar os players conectados ao DOM mantém a reprodução durante a sincronização.
+  const existing = new Map([...history.querySelectorAll('[data-audio-id]')].map(node => [node.dataset.audioId, node]));
+  const retained = new Set();
+  for (const node of template.content.querySelectorAll('[data-audio-id]')) {
+    const old = existing.get(node.dataset.audioId);
+    if (old && (old.querySelector('audio')?.paused === false || old.innerHTML === node.innerHTML)) retained.add(old);
+  }
+  for (const node of [...history.childNodes]) if (!retained.has(node)) node.remove();
+  let cursor = history.firstChild;
+  for (const node of [...template.content.childNodes]) {
+    const old = existing.get(node.dataset?.audioId);
+    if (retained.has(old)) {
+      if (old !== cursor) history.insertBefore(old, cursor);
+      cursor = old.nextSibling;
+      $('.message-time', old).textContent = $('.message-time', node).textContent;
+    } else history.insertBefore(node, cursor);
   }
 }
 function messageItems(data) {
@@ -1335,7 +1446,9 @@ function messageItems(data) {
           const status = outgoing && m.status ? ` · ${escape(statusMap[m.status.toLowerCase()]?.[0] || m.status)}` : '';
           const startsGroup = separator || index === 0 || messages[index - 1].direction !== m.direction;
           const author = outgoing ? 'Equipe' : (state.selectedConversation?.contactDetails?.name || state.selectedConversation?.title || 'Contato');
-          return `${separator}${startsGroup ? `<span class="message-author ${outgoing ? 'from-team' : ''}">${escape(author)}</span>` : ''}<div class="message ${outgoing ? 'outgoing' : ''}">${escape(m.text || `[${m.type || 'Mídia'} — consulte o arquivo na FLW]`)}<span class="message-time">${time(m.createdAt)}${status}</span></div>`;
+          const media = ['AUDIO', 'STICKER'].includes(m.type);
+          const body = media ? chatMedia(m) + (m.text ? escape(m.text) : '') : escape(m.text || `[${m.type || 'Mídia'} — consulte o arquivo na FLW]`);
+          return `${separator}${startsGroup ? `<span class="message-author ${outgoing ? 'from-team' : ''}">${escape(author)}</span>` : ''}<div class="message ${outgoing ? 'outgoing' : ''}"${m.type === 'AUDIO' && m.id ? ` data-audio-id="${escape(m.id)}"` : ''}>${body}<span class="message-time">${time(m.createdAt)}${status}</span></div>`;
         })
         .join('')
     : empty(

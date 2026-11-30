@@ -420,6 +420,35 @@ test('webhook exige segredo e confirma status na API; leitura não retrocede', a
   assert.equal(f.db.prepare('SELECT status FROM deliveries').get().status, 'read');
 });
 
+test('áudio anexo exige canal e janela ativos e envia o ID do arquivo na sessão correta', async () => {
+  const bytes = Buffer.from('OggS');
+  const fileId = randomUUID();
+  const steps = [];
+  f.flw.uploadAudio = async (file, mime, ext) => {
+    assert.deepEqual(file, bytes);
+    assert.equal(mime, 'audio/ogg');
+    assert.equal(ext, 'ogg');
+    steps.push('upload');
+    return fileId;
+  };
+  f.flw.sessionMessage = async (sessionId, body) => {
+    assert.equal(sessionId, f.sessionId);
+    assert.deepEqual(body, { fileId });
+    steps.push('mensagem');
+    return { id: randomUUID(), status: 'QUEUED' };
+  };
+  const send = (channel, mime = 'audio/ogg') => agent.post(`/api/conversations/${f.sessionId}/reply?channelId=${channel}`)
+    .set('x-csrf-token', csrf).set('Content-Type', mime).send(bytes);
+  await send(randomUUID()).expect(403);
+  f.conversations[0].windowStatus = 'EXPIRED';
+  await send(f.channelId).expect(400);
+  f.conversations[0].windowStatus = 'ACTIVE';
+  await send(f.channelId, 'audio/unknown').expect(400);
+  assert.deepEqual(steps, []);
+  await send(f.channelId).expect(200);
+  assert.deepEqual(steps, ['upload', 'mensagem']);
+});
+
 test('resposta exige janela ativa e preserva o texto', async () => {
   f.conversations[0].windowStatus = 'EXPIRED';
   await post(`/conversations/${f.sessionId}/reply`, { text: 'Oi' }).expect(400);

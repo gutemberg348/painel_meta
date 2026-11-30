@@ -191,6 +191,11 @@ Base documentada: `https://api.wts.chat/chat`. Autenticação: `Authorization: B
 | Detalhe e janela de uma conversa | `GET /v2/session/{id}`                              |
 | Mensagens de uma conversa        | `GET /v1/session/{id}/message`                      |
 | Resposta em uma conversa         | `POST /v1/session/{id}/message`                     |
+| Upload de áudio na API Core      | `GET /core/v2/file`, `PUT` na URL de upload e `POST /core/v2/file` |
+
+A caixa de entrada exibe figurinhas e reproduz áudios a partir das URLs HTTPS retornadas em `details.file` ou `details.files`. Na janela aberta de atendimento, use o clipe ao lado de **Enviar** para escolher um áudio do aparelho, ouvir a prévia e confirmar. O painel aceita arquivos MP3, M4A, OGG/Opus, AAC e AMR de até 16 MB. A reprodução depende do codec suportado pelo navegador. O servidor registra o áudio na FLW e envia o `fileId` na sessão selecionada. [Histórico de mensagens](https://flwchat.readme.io/reference/get_v1-session-id-message) · [Obter URL de upload](https://flwchat.readme.io/reference/get_v2-file) · [Salvar arquivo](https://flwchat.readme.io/reference/post_v2-file) · [Enviar na conversa](https://flwchat.readme.io/reference/post_v1-session-id-message)
+
+Em uma VPS com Nginx já configurado, confira `client_max_body_size 16m;` dentro do bloco `location /` que encaminha ao painel na porta 3038. O modelo em `deploy/nginx/totalk.conf` inclui essa diretiva. Após ajustar o site ativo, execute `sudo nginx -t && sudo systemctl reload nginx`.
 
 O payload de campanha usa `to`, `from` (número do canal), `templateId`, `parameters`, `senderId` e, quando aplicável, `fileIdOrUrl` e `callbackUrl`. A consulta de templates percorre as páginas (até 100 páginas). Conversas e mensagens são paginadas na interface.
 
