@@ -520,8 +520,8 @@ export function apiRouter(db, flw, campaigns, config, inboxChannels, chatCache) 
     const version = z.string().max(64).optional();
     const audio = Buffer.isBuffer(req.body);
     const mime = req.get('content-type')?.split(';')[0].trim().toLowerCase();
-    const extension = { 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/aac': 'aac', 'audio/amr': 'amr' }[mime];
-    if (audio && (!extension || !req.body.length)) fail('Selecione um áudio MP3, M4A, OGG, AAC ou AMR válido.');
+    const extension = { 'audio/webm': 'webm', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/aac': 'aac', 'audio/amr': 'amr' }[mime];
+    if (audio && (!extension || !req.body.length)) fail('O formato da gravação não é compatível.');
     const body = audio ? { replyVersion: version.parse(req.query.replyVersion) } : z.union([
       z.strictObject({ text: z.string().trim().min(1).max(4096), replyVersion: version }),
       z.strictObject({ templateId: id, parameters: z.record(z.string(), z.string().trim().min(1).max(2000)),

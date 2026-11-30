@@ -1,3 +1,23 @@
+import { spawn } from 'node:child_process';
+
+function convertWebmAudio(bytes) {
+  return new Promise((resolve, reject) => {
+    const ffmpeg = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'pipe',
+      '-threads', '1', '-f', 'matroska', '-i', 'pipe:0', '-map', '0:a:0', '-vn', '-threads', '1',
+      '-t', '300', '-ac', '1', '-c:a', 'libopus', '-b:a', '48k', '-fs', '3000000', '-f', 'ogg', 'pipe:1'],
+    { stdio: ['pipe', 'pipe', 'ignore'], timeout: 20000, killSignal: 'SIGKILL' });
+    const chunks = [];
+    ffmpeg.stdout.on('data', chunk => chunks.push(chunk));
+    ffmpeg.stdin.on('error', () => {}); // O processo pode fechar a entrada antes de consumir toda a gravação.
+    ffmpeg.on('error', () => reject(new ApiError('O conversor de áudio está indisponível no servidor.')));
+    ffmpeg.on('close', code => {
+      if (code === 0 && chunks.length) resolve(Buffer.concat(chunks));
+      else reject(new ApiError('Não foi possível preparar a gravação para o WhatsApp.', 422));
+    });
+    ffmpeg.stdin.end(bytes);
+  });
+}
+
 export class ApiError extends Error {
   constructor(message, status = 502, uncertain = false) {
     super(message);
@@ -112,6 +132,11 @@ export class FlwClient {
     return this.sessionMessage(id, { text });
   }
   async uploadAudio(bytes, mimeType, extension) {
+    if (mimeType === 'audio/webm') {
+      bytes = await convertWebmAudio(bytes);
+      mimeType = 'audio/ogg';
+      extension = 'ogg';
+    }
     const base = new URL('/core', this.config.apiBase).href;
     const upload = await this.request('/v2/file', {
       base, query: { Type: 'AUDIO', Name: 'audio.' + extension, MimeType: mimeType },

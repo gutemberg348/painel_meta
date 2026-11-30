@@ -135,6 +135,7 @@ function connectionBanner() {
 }
 
 async function renderPage(silent = false) {
+  disposeVoiceRecorder?.();
   const page = window.location.hash.slice(1).split('?')[0];
   state.page = allowedPages.has(page) ? page : account.home;
   const current = ++navigation;
@@ -486,7 +487,7 @@ function contactsTable() {
 
 function showModal(title, subtitle, body, footer = '', wide = false, formId = '') {
   campaignWatch = null;
-  modal.classList.remove('composer-modal');
+  modal.classList.remove('composer-modal', 'sticker-modal');
   modal.classList.toggle('wide', wide);
   $('#modal-content').innerHTML =
     `${formId ? `<form id="${formId}" class="modal-form">` : ''}<div class="modal-header"><div><h2 id="modal-title">${title}</h2><p>${subtitle}</p></div><button type="button" class="icon-button" data-action="close-modal" aria-label="Fechar janela">${icon('x')}</button></div><div class="modal-body">${body}</div><div class="alert error modal-error" id="modal-error" role="alert"></div>${footer ? `<div class="modal-footer">${footer}</div>` : ''}${formId ? '</form>' : ''}`;
@@ -1076,7 +1077,8 @@ async function syncInbox(full = false) {
     }
     const selected = state.selectedConversation;
     const latest = selected && state.conversations.find(c => c.peerKey === selected.peerKey);
-    if (latest && latest.id !== selected.id && !pendingReplies.size) {
+    const voice = $('#voice-recorder');
+    if (latest && latest.id !== selected.id && !pendingReplies.size && (!voice || voice.hidden)) {
       await openConversation(latest.id, false);
     } else if (syncVisibleThread) {
       await syncVisibleThread();
@@ -1105,7 +1107,10 @@ function conversationPath(id, route, page) {
   return `/conversations/${encodeURIComponent(id)}${route ? '/' + route : ''}?${query}`;
 }
 
+let disposeVoiceRecorder;
+
 function clearRemovedConversation(conversation) {
+  disposeVoiceRecorder?.();
   replyDrafts.delete(draftKey(conversation.id));
   state.conversations = state.conversations.filter(row => row.peerKey !== conversation.peerKey);
   state.selectedConversation = null;
@@ -1119,6 +1124,7 @@ async function openConversation(id, reset = true) {
   const conversation = state.conversations.find((c) => c.id === id)
     || (state.selectedConversation?.id === id ? state.selectedConversation : null);
   if (!conversation) return;
+  disposeVoiceRecorder?.();
   state.selectedConversation = conversation;
   const request = ++conversationRequest;
   syncVisibleThread = null;
@@ -1155,11 +1161,20 @@ async function openConversation(id, reset = true) {
         <button type="button" class="history-more" ${data.hasMorePages ? '' : 'hidden'}>Carregar mensagens anteriores</button>
         <div class="chat-history">${messageItems(data)}</div>
       </div>
-      ${active ? `<form class="reply-form" id="reply-form">
-        <label for="reply-text">Responder a ${escape(name)}</label>
-        <textarea id="reply-text" name="text" placeholder="Escreva sua mensagem…" aria-label="Sua resposta" rows="2" required maxlength="4096" ${sending ? 'readonly' : ''}>${escape(draft)}</textarea>
-        <div class="reply-actions"><button class="button" id="attach-audio" type="button" title="Anexar áudio" aria-label="Anexar áudio" ${sending ? 'disabled' : ''}>${icon('paperclip')}<span>Áudio</span></button><small class="reply-shortcut">Ctrl ou ⌘ + Enter para enviar</small><button class="button primary" type="submit" aria-label="Enviar resposta" ${sending || !draft.trim() ? 'disabled' : ''}>${icon('send')}<span>${sending ? 'Enviando…' : 'Enviar'}</span></button></div>
-      </form>` : `<div class="closed-thread"><div><strong>${data.windowStatus === 'EXPIRED' ? 'O prazo de 24 horas para responder terminou' : data.windowStatus === 'NOT_STARTED' ? 'Aguardando a primeira mensagem do contato' : 'Texto livre indisponível no momento'}</strong><p>Cada mensagem do contato abre 24 horas para responder livremente.</p></div><button type="button" class="button" id="thread-template">Enviar modelo</button></div>`}`;
+      ${active ? `<div class="chat-composer">
+        <form class="reply-form" id="reply-form">
+          <button class="icon-button record-audio" id="record-audio" type="button" title="Gravar áudio" aria-label="Gravar áudio" ${sending ? 'disabled' : ''}>${icon('mic')}</button>
+          <textarea id="reply-text" name="text" placeholder="Escreva uma mensagem…" aria-label="Responder a ${escape(name)}" rows="1" required maxlength="4096" ${sending ? 'readonly' : ''}>${escape(draft)}</textarea>
+          <button class="button primary chat-send" type="submit" title="Enviar resposta (Ctrl ou ⌘ + Enter)" aria-label="Enviar resposta" ${sending || !draft.trim() ? 'disabled' : ''}>${icon('send')}<span>${sending ? 'Enviando…' : 'Enviar'}</span></button>
+        </form>
+        <div class="voice-recorder" id="voice-recorder" hidden>
+          <button type="button" class="icon-button voice-discard" aria-label="Descartar gravação" title="Descartar gravação">${icon('trash-2')}</button>
+          <div class="voice-content"><span class="voice-status" role="status"></span><span class="voice-timer" hidden>0:00</span>
+            <audio controls hidden aria-label="Prévia do áudio"></audio></div>
+          <button type="button" class="icon-button voice-stop" aria-label="Parar gravação" title="Parar gravação" hidden>${icon('square')}</button>
+          <button type="button" class="button primary voice-send" aria-label="Enviar áudio" title="Enviar áudio" hidden>${icon('send')}<span>Enviar áudio</span></button>
+        </div>
+      </div>` : `<div class="closed-thread"><div><strong>${data.windowStatus === 'EXPIRED' ? 'O prazo de 24 horas para responder terminou' : data.windowStatus === 'NOT_STARTED' ? 'Aguardando a primeira mensagem do contato' : 'Texto livre indisponível no momento'}</strong><p>Cada mensagem do contato abre 24 horas para responder livremente.</p></div><button type="button" class="button" id="thread-template">Enviar modelo</button></div>`}`;
     icons();
     $('#messages').scrollTop = $('#messages').scrollHeight;
     const history = $('.chat-history', thread);
@@ -1260,20 +1275,20 @@ async function openConversation(id, reset = true) {
       $('.thread-back', thread)?.focus({ preventScroll: true });
     }
     const reply = $('#reply-form');
-    $('#attach-audio', thread)?.addEventListener('click', () => {
-      if (pendingReplies.has(key)) return;
-      const path = conversationPath(replySession, 'reply') + '&replyVersion=' + encodeURIComponent(seenReply);
-      openAudioAttachment(name, async (file, mime) => {
-        if (!history.isConnected || request !== conversationRequest) throw new Error('Abra novamente a conversa para enviar o áudio.');
+    if (reply) {
+      disposeVoiceRecorder = bindVoiceRecorder(thread, async (audio) => {
+        if (!history.isConnected || request !== conversationRequest) throw new Error('Abra a conversa antes de enviar.');
         if (pendingReplies.has(key)) throw new Error('Aguarde o envio em andamento.');
+        const path = conversationPath(replySession, 'reply') + '&replyVersion=' + encodeURIComponent(seenReply);
         pendingReplies.add(key);
         try {
-          await api(path, { method: 'POST', headers: { 'Content-Type': mime }, body: file });
+          await api(path, { method: 'POST', headers: { 'Content-Type': audio.type.split(';')[0] }, body: audio });
         } finally {
           pendingReplies.delete(key);
+          if (history.isConnected && request === conversationRequest) void syncVisibleThread?.();
         }
-      }, () => history.isConnected && syncVisibleThread?.());
-    });
+      });
+    }
     reply?.addEventListener('input', () => {
       const value = $('textarea', reply).value;
       if (value) replyDrafts.set(key, value);
@@ -1296,6 +1311,7 @@ async function openConversation(id, reset = true) {
       const text = field.value.trim();
       if (!text || pendingReplies.has(key)) return;
       pendingReplies.add(key);
+      $('#record-audio', form).disabled = true;
       submit.disabled = true;
       field.readOnly = true;
       $('span', submit).textContent = 'Enviando…';
@@ -1314,6 +1330,7 @@ async function openConversation(id, reset = true) {
         if (currentForm && draftKey(state.selectedConversation?.id) === key) {
           const currentField = $('textarea', currentForm);
           currentField.readOnly = false;
+          $('#record-audio', currentForm).disabled = false;
           $('button[type="submit"]', currentForm).disabled = !currentField.value.trim();
           $('button[type="submit"] span', currentForm).textContent = 'Enviar';
         }
@@ -1334,57 +1351,139 @@ async function openConversation(id, reset = true) {
     icons();
   }
 }
-function openAudioAttachment(name, send, refresh) {
-  const formats = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', opus: 'audio/ogg', aac: 'audio/aac', amr: 'audio/amr' };
-  showModal('Enviar áudio', `Para ${escape(name)}`, `<label class="form-stack">Arquivo de áudio
-    <input name="audio" type="file" accept=".mp3,.m4a,.ogg,.opus,.aac,.amr" required>
-    <small>MP3, M4A, OGG/Opus, AAC ou AMR · Até 16 MB</small></label>
-    <audio class="attachment-preview" aria-label="Ouvir antes de enviar" controls hidden></audio>`,
-    formFooter('Enviar áudio'), false, 'audio-form');
-  const form = $('#audio-form');
-  const field = form.elements.audio;
-  const preview = $('audio', form);
-  const submit = $('button[type="submit"]', form);
-  const mime = file => formats[file.name.split('.').pop().toLowerCase()];
-  let previewUrl;
-  function releasePreview() {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = null;
+function bindVoiceRecorder(thread, send) {
+  const form = $('#reply-form', thread);
+  const mic = $('#record-audio', thread);
+  const panel = $('#voice-recorder', thread);
+  const status = $('.voice-status', panel);
+  const timer = $('.voice-timer', panel);
+  const preview = $('audio', panel);
+  const stop = $('.voice-stop', panel);
+  const discard = $('.voice-discard', panel);
+  const submit = $('.voice-send', panel);
+  let recorder, stream, interval, url, audio;
+  let generation = 0;
+  let disposed = false;
+
+  function releaseMicrophone() {
+    clearInterval(interval);
+    stream?.getTracks().forEach(track => track.stop());
+    stream = null;
   }
-  modal.addEventListener('close', () => {
-    preview.pause();
-    preview.removeAttribute('src');
-    preview.load();
-    releasePreview();
-  }, { once: true });
-  submit.disabled = true;
-  field.addEventListener('change', () => {
-    const file = field.files[0];
-    releasePreview();
-    const valid = file && Object.hasOwn(formats, file.name.split('.').pop().toLowerCase()) && file.size > 0 && file.size <= 16 * 1024 * 1024;
-    submit.disabled = !valid;
-    preview.hidden = !valid;
-    const error = $('#modal-error', form);
-    error.textContent = valid || !file ? '' : 'Escolha um arquivo de áudio em um dos formatos indicados, com até 16 MB.';
-    error.classList.toggle('visible', Boolean(error.textContent));
-    if (valid) preview.src = previewUrl = URL.createObjectURL(file);
-    else preview.removeAttribute('src');
+
+  function reset(focus = true) {
+    generation++;
+    if (recorder?.state === 'recording') recorder.stop();
+    releaseMicrophone();
+    recorder = null;
+    audio = null;
+    if (url) {
+      preview.pause();
+      preview.removeAttribute('src');
+      preview.load();
+      URL.revokeObjectURL(url);
+      url = null;
+    }
+    panel.hidden = preview.hidden = timer.hidden = stop.hidden = submit.hidden = true;
+    form.hidden = false;
+    discard.disabled = submit.disabled = false;
+    if (focus) mic.focus();
+  }
+
+  discard.addEventListener('click', () => reset());
+  stop.addEventListener('click', () => {
+    if (recorder?.state === 'recording') recorder.stop();
   });
-  bindForm('audio-form', async () => {
-    const file = field.files[0];
-    field.disabled = true;
-    preview.pause();
-    submit.textContent = 'Enviando…';
+  mic.addEventListener('click', async () => {
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      toast('Para gravar, abra o painel por HTTPS em um navegador com acesso ao microfone.', true);
+      return;
+    }
+    const mimeType = ['audio/mp4;codecs=mp4a.40.2', 'audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
+      .find(type => MediaRecorder.isTypeSupported(type));
+    if (!mimeType) {
+      toast('Este navegador não oferece um formato de gravação compatível.', true);
+      return;
+    }
+    const attempt = ++generation;
+    form.hidden = true;
+    panel.hidden = false;
+    discard.focus();
+    status.textContent = 'Aguardando acesso ao microfone…';
     try {
-      await send(file, mime(file));
-      if (modal.open && form.isConnected) modal.close();
-      toast('Áudio recebido pela FLW para envio.');
-      await refresh();
-    } finally {
-      field.disabled = false;
-      submit.textContent = 'Enviar áudio';
+      const input = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (attempt !== generation || !thread.isConnected) {
+        input.getTracks().forEach(track => track.stop());
+        return;
+      }
+      stream = input;
+      recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 64000 });
+      const parts = [];
+      recorder.addEventListener('dataavailable', event => {
+        if (event.data.size) parts.push(event.data);
+      });
+      recorder.addEventListener('stop', () => {
+        if (attempt !== generation) return;
+        releaseMicrophone();
+        audio = new Blob(parts, { type: parts[0]?.type || mimeType });
+        if (!audio.size || audio.size > 16 * 1024 * 1024) {
+          reset();
+          toast('Não foi possível salvar a gravação. Tente gravar um áudio mais curto.', true);
+          return;
+        }
+        timer.hidden = stop.hidden = true;
+        status.textContent = 'Prévia do áudio';
+        preview.src = url = URL.createObjectURL(audio);
+        preview.hidden = submit.hidden = false;
+        submit.focus();
+      });
+      recorder.addEventListener('error', () => {
+        if (attempt !== generation) return;
+        reset();
+        toast('A gravação foi interrompida. Tente novamente.', true);
+      });
+      recorder.start();
+      const started = performance.now();
+      status.textContent = 'Gravando';
+      timer.textContent = '0:00';
+      timer.hidden = stop.hidden = false;
+      stop.focus();
+      interval = setInterval(() => {
+        const seconds = Math.floor((performance.now() - started) / 1000);
+        timer.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+        if (seconds >= 300 && recorder.state === 'recording') recorder.stop();
+      }, 250);
+    } catch (error) {
+      if (attempt !== generation) return;
+      reset();
+      toast(error.name === 'NotAllowedError'
+        ? 'Permita o acesso ao microfone nas configurações do navegador e tente novamente.'
+        : 'Não foi possível iniciar o microfone. Confira o dispositivo e tente novamente.', true);
     }
   });
+
+  submit.addEventListener('click', async () => {
+    if (!audio || submit.disabled) return;
+    submit.disabled = discard.disabled = true;
+    preview.pause();
+    status.textContent = 'Enviando áudio…';
+    try {
+      await send(audio);
+      if (!disposed) reset();
+      toast('Áudio recebido pela FLW para envio.');
+    } catch (error) {
+      if (disposed) return;
+      status.textContent = 'Prévia do áudio';
+      submit.disabled = discard.disabled = false;
+      toast(error.message, true);
+    }
+  });
+
+  return () => {
+    disposed = true;
+    reset(false);
+    disposeVoiceRecorder = null;
+  };
 }
 function mediaUrl(value) {
   if (typeof value !== 'string') return '';
@@ -1403,10 +1502,11 @@ function chatMedia(message) {
   const urls = new Set(files.map(f => mediaUrl(f.publicUrl) || mediaUrl(f.publicUrlDownload) ||
     (sticker && mediaUrl(f.thumbnail?.publicUrl))).filter(Boolean));
   if (!urls.size) return `<small>${label} indisponível na FLW.</small>`;
-  return [...urls].map(url => `<div class="chat-media">${sticker
-    ? `<img src="${escape(url)}" alt="Figurinha do WhatsApp" loading="lazy" referrerpolicy="no-referrer">`
-    : `<audio controls preload="none" aria-label="Ouvir áudio da conversa" src="${escape(url)}"></audio>`}
-    <a href="${escape(url)}" target="_blank" rel="noopener noreferrer">Abrir ${sticker ? 'figurinha' : 'áudio'}</a></div>`).join('');
+  return [...urls].map(url => sticker
+    ? `<button type="button" class="chat-sticker" data-action="view-sticker" aria-label="Ampliar figurinha">
+        <img src="${escape(url)}" alt="" width="128" height="128" loading="lazy" referrerpolicy="no-referrer">
+      </button>`
+    : `<div class="chat-media"><audio controls preload="none" aria-label="Ouvir áudio da conversa" src="${escape(url)}"></audio></div>`).join('');
 }
 function updateMessageHistory(history, items) {
   const template = document.createElement('template');
@@ -1448,7 +1548,8 @@ function messageItems(data) {
           const author = outgoing ? 'Equipe' : (state.selectedConversation?.contactDetails?.name || state.selectedConversation?.title || 'Contato');
           const media = ['AUDIO', 'STICKER'].includes(m.type);
           const body = media ? chatMedia(m) + (m.text ? escape(m.text) : '') : escape(m.text || `[${m.type || 'Mídia'} — consulte o arquivo na FLW]`);
-          return `${separator}${startsGroup ? `<span class="message-author ${outgoing ? 'from-team' : ''}">${escape(author)}</span>` : ''}<div class="message ${outgoing ? 'outgoing' : ''}"${m.type === 'AUDIO' && m.id ? ` data-audio-id="${escape(m.id)}"` : ''}>${body}<span class="message-time">${time(m.createdAt)}${status}</span></div>`;
+          const stickerOnly = m.type === 'STICKER' && !m.text;
+          return `${separator}${startsGroup ? `<span class="message-author ${outgoing ? 'from-team' : ''}">${escape(author)}</span>` : ''}<div class="message ${outgoing ? 'outgoing' : ''} ${stickerOnly ? 'message-sticker' : ''}"${m.type === 'AUDIO' && m.id ? ` data-audio-id="${escape(m.id)}"` : ''}>${body}<span class="message-time">${time(m.createdAt)}${status}</span></div>`;
         })
         .join('')
     : empty(
@@ -1461,6 +1562,12 @@ function messageItems(data) {
 }
 
 const actions = {
+  'view-sticker': element => {
+    const src = mediaUrl($('img', element)?.src);
+    if (!src) return;
+    showModal('Figurinha', '', `<img src="${escape(src)}" alt="Figurinha ampliada" referrerpolicy="no-referrer">`);
+    modal.classList.add('sticker-modal');
+  },
   'new-user': () => staffModal(),
   'edit-user': element => staffModal(state.users.find(user => user.id === element.dataset.id)),
   refresh: () => renderPage(true),
@@ -1630,6 +1737,7 @@ const actions = {
     updateInboxRows();
   },
   'back-conversations': () => {
+    disposeVoiceRecorder?.();
     syncVisibleThread = null;
     conversationRequest++;
     const previous = state.selectedConversation?.id;
